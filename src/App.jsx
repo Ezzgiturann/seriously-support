@@ -1,12 +1,10 @@
-import { useMemo, useState } from 'react';
-import { BrowserRouter, Link, NavLink, Navigate, Outlet, Route, Routes } from 'react-router-dom';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { BrowserRouter, Link, NavLink, Navigate, Outlet, Route, Routes, useNavigate } from 'react-router-dom';
+import { supabase } from './supabaseClient';
 
 const navItems = [
   { label: 'Ana Sayfa', path: '/' },
-  { label: 'Ne Yapıyoruz?', path: '/ne-yapiyoruz' },
-  { label: 'Nasıl Çalışır?', path: '/nasil-calisir' },
-  { label: 'Mental Health', path: '/mental-health' },
-  { label: 'Topluluk', path: '/topluluk' },
+  { label: 'Destek Sohbeti', path: '/destek-sohbeti' },
   { label: 'İletişim', path: '/iletisim' },
 ];
 
@@ -50,31 +48,93 @@ const communityPoints = [
   'Benzer deneyimlere sahip insanlarla bağ kurma',
 ];
 
+const openingMessages = [
+  {
+    role: 'assistant',
+    text:
+      'Burada seni yargılamadan dinlemek için varım. İstersen bugün ne olduğunu anlatabilir, istersen sadece nasıl hissettiğini yazabilirsin.',
+    tone: 'supportive',
+  },
+];
+
+const promptChips = [
+  'Bugün kendimi çok kaygılı hissediyorum.',
+  'Bir süredir yalnız hissediyorum.',
+  'Ne hissettiğimi tam bilmiyorum.',
+];
+
 function App() {
   const [menuOpen, setMenuOpen] = useState(false);
+  const [isLoggedIn, setIsLoggedIn] = useState(false);
   const year = useMemo(() => new Date().getFullYear(), []);
+
+  useEffect(() => {
+    let isMounted = true;
+
+    supabase.auth.getSession().then(({ data }) => {
+      if (isMounted) {
+        setIsLoggedIn(Boolean(data.session));
+      }
+    });
+
+    const {
+      data: { subscription },
+    } = supabase.auth.onAuthStateChange((_event, session) => {
+      setIsLoggedIn(Boolean(session));
+    });
+
+    return () => {
+      isMounted = false;
+      subscription.unsubscribe();
+    };
+  }, []);
+
+  function handleLogin() {
+    setMenuOpen(false);
+    setIsLoggedIn(true);
+  }
+
+  function handleLogout() {
+    setMenuOpen(false);
+    setIsLoggedIn(false);
+  }
 
   return (
     <BrowserRouter>
       <Routes>
-        <Route element={<Layout menuOpen={menuOpen} setMenuOpen={setMenuOpen} year={year} />}>
-          <Route index element={<HomePage />} />
-          <Route path="/ne-yapiyoruz" element={<WhatWeDoPage />} />
-          <Route path="/nasil-calisir" element={<HowItWorksPage />} />
-          <Route path="/mental-health" element={<MentalHealthPage />} />
-          <Route path="/topluluk" element={<CommunityPage />} />
-          <Route path="/iletisim" element={<ContactPage />} />
-          <Route path="*" element={<Navigate to="/" replace />} />
-        </Route>
+        {isLoggedIn ? (
+          <Route
+            element={
+              <Layout
+                menuOpen={menuOpen}
+                setMenuOpen={setMenuOpen}
+                year={year}
+                isLoggedIn={isLoggedIn}
+                onLogout={handleLogout}
+              />
+            }
+          >
+            <Route index element={<HomePage />} />
+            <Route path="/destek-sohbeti" element={<SupportChatPage />} />
+            <Route path="/iletisim" element={<ContactPage />} />
+            <Route path="/login" element={<Navigate to="/" replace />} />
+            <Route path="*" element={<Navigate to="/" replace />} />
+          </Route>
+        ) : (
+          <>
+            <Route path="/login" element={<LoginPage onLogin={handleLogin} />} />
+            <Route path="*" element={<Navigate to="/login" replace />} />
+          </>
+        )}
       </Routes>
     </BrowserRouter>
   );
 }
 
-function Layout({ menuOpen, setMenuOpen, year }) {
+function Layout({ menuOpen, setMenuOpen, year, isLoggedIn, onLogout }) {
   return (
     <div className="page-shell">
-      <Header menuOpen={menuOpen} setMenuOpen={setMenuOpen} />
+      <Header menuOpen={menuOpen} setMenuOpen={setMenuOpen} isLoggedIn={isLoggedIn} onLogout={onLogout} />
       <main className="site-main">
         <Outlet />
       </main>
@@ -83,7 +143,15 @@ function Layout({ menuOpen, setMenuOpen, year }) {
   );
 }
 
-function Header({ menuOpen, setMenuOpen }) {
+function Header({ menuOpen, setMenuOpen, isLoggedIn, onLogout }) {
+  const navigate = useNavigate();
+
+  async function handleLogoutClick() {
+    await supabase.auth.signOut();
+    onLogout();
+    navigate('/login', { replace: true });
+  }
+
   return (
     <header className="site-header">
       <Link className="brand" to="/" onClick={() => setMenuOpen(false)}>
@@ -100,19 +168,151 @@ function Header({ menuOpen, setMenuOpen }) {
       </button>
 
       <nav className={`site-nav ${menuOpen ? 'open' : ''}`}>
-        {navItems.map(({ label, path }) => (
-          <NavLink
-            key={label}
-            to={path}
-            end={path === '/'}
-            onClick={() => setMenuOpen(false)}
-            className={({ isActive }) => (isActive ? 'active' : '')}
-          >
-            {label}
-          </NavLink>
-        ))}
+        {isLoggedIn &&
+          navItems.map(({ label, path }) => (
+            <NavLink
+              key={label}
+              to={path}
+              end={path === '/'}
+              onClick={() => setMenuOpen(false)}
+              className={({ isActive }) => (isActive ? 'active' : '')}
+            >
+              {label}
+            </NavLink>
+          ))}
+        {isLoggedIn && (
+          <button type="button" className="secondary-btn" onClick={handleLogoutClick}>
+            Çıkış Yap
+          </button>
+        )}
       </nav>
     </header>
+  );
+}
+
+function LoginPage({ onLogin }) {
+  const navigate = useNavigate();
+  const [credentials, setCredentials] = useState({ fullName: '', email: '', password: '' });
+  const [isLoginMode, setIsLoginMode] = useState(true);
+  const [authError, setAuthError] = useState('');
+  const [authSuccess, setAuthSuccess] = useState('');
+  const [isSubmitting, setIsSubmitting] = useState(false);
+
+  function updateCredentials(event) {
+    const { name, value } = event.target;
+    setCredentials((current) => ({ ...current, [name]: value }));
+    setAuthError('');
+    setAuthSuccess('');
+  }
+
+  function toggleAuthMode() {
+    setIsLoginMode((current) => !current);
+    setAuthError('');
+    setAuthSuccess('');
+  }
+
+  async function submitAuthForm(event) {
+    event.preventDefault();
+    setAuthError('');
+    setAuthSuccess('');
+    setIsSubmitting(true);
+
+    const { error } = isLoginMode
+      ? await supabase.auth.signInWithPassword({
+          email: credentials.email,
+          password: credentials.password,
+        })
+      : await supabase.auth.signUp({
+          email: credentials.email,
+          password: credentials.password,
+          options: {
+            data: {
+              full_name: credentials.fullName,
+            },
+          },
+        });
+
+    setIsSubmitting(false);
+
+    if (error) {
+      setAuthError(error.message);
+      return;
+    }
+
+    if (!isLoginMode) {
+      setCredentials({ fullName: '', email: '', password: '' });
+      setAuthSuccess('Kayıt başarılı! Lütfen giriş yapın.');
+      setIsLoginMode(true);
+      return;
+    }
+
+    onLogin();
+    navigate('/', { replace: true });
+  }
+
+  return (
+    <main className="page-shell">
+      <section className="content-section page-hero">
+        <div className="section-heading">
+          <span className="eyebrow">Giriş</span>
+          <h1 className="page-title">Danışma Odası</h1>
+          <p className="section-subtitle">
+            {isLoginMode ? 'Devam etmek için hesabınla giriş yap.' : 'Yeni hesabını oluşturmak için bilgilerini yaz.'}
+          </p>
+        </div>
+      </section>
+
+      <section className="content-section">
+        <form className="contact-form" onSubmit={submitAuthForm}>
+          {!isLoginMode && (
+            <label>
+              Ad Soyad
+              <input
+                type="text"
+                name="fullName"
+                value={credentials.fullName}
+                onChange={updateCredentials}
+                placeholder="Adını ve soyadını yaz"
+                autoComplete="name"
+                required
+              />
+            </label>
+          )}
+          <label>
+            E-posta
+            <input
+              type="email"
+              name="email"
+              value={credentials.email}
+              onChange={updateCredentials}
+              placeholder="ornek@mail.com"
+              autoComplete="email"
+              required
+            />
+          </label>
+          <label>
+            Şifre
+            <input
+              type="password"
+              name="password"
+              value={credentials.password}
+              onChange={updateCredentials}
+              placeholder="Şifreni yaz"
+              autoComplete="current-password"
+              required
+            />
+          </label>
+          <button type="submit" className="primary-btn" disabled={isSubmitting}>
+            {isSubmitting ? (isLoginMode ? 'Giriş Yapılıyor' : 'Kayıt Oluşturuluyor') : isLoginMode ? 'Giriş Yap' : 'Kayıt Ol'}
+          </button>
+          {authError && <p className="field-error">{authError}</p>}
+          {authSuccess && <p className="form-status success">{authSuccess}</p>}
+          <button type="button" className="secondary-btn" onClick={toggleAuthMode} disabled={isSubmitting}>
+            {isLoginMode ? 'Hesabın yok mu? Kayıt Ol' : 'Zaten hesabın var mı? Giriş Yap'}
+          </button>
+        </form>
+      </section>
+    </main>
   );
 }
 
@@ -127,11 +327,11 @@ function HomePage() {
             topluluk hissi kurabileceği güvenli bir dijital alan sunar.
           </p>
           <div className="hero-actions">
-            <Link className="primary-btn" to="/ne-yapiyoruz">
-              Keşfet
+            <Link className="primary-btn" to="/destek-sohbeti">
+              Destek Sohbeti
             </Link>
-            <Link className="secondary-btn" to="/nasil-calisir">
-              Nasıl Çalışır?
+            <Link className="secondary-btn" to="/iletisim">
+              İletişim
             </Link>
           </div>
         </div>
@@ -147,9 +347,8 @@ function HomePage() {
           <h2>Siteyi keşfetmeye buradan başla.</h2>
         </div>
         <div className="card-grid three-up">
-          <MiniLinkCard title="Ne Yapıyoruz?" text="Sunduğumuz destek, farkındalık ve topluluk yapısı." to="/ne-yapiyoruz" />
-          <MiniLinkCard title="Nasıl Çalışır?" text="Katıl, keşfet ve bağ kur akışı." to="/nasil-calisir" />
-          <MiniLinkCard title="Topluluk" text="Güvenli alan ve dayanışma odaklı yapı." to="/topluluk" />
+          <MiniLinkCard title="Destek Sohbeti" text="Duygunu yaz, güvenli ve yargısız bir sohbet alanına geç." to="/destek-sohbeti" />
+          <MiniLinkCard title="İletişim" text="Soru, iş birliği veya geri bildirim için bize ulaş." to="/iletisim" />
         </div>
       </section>
     </>
@@ -316,7 +515,209 @@ function CommunityPage() {
   );
 }
 
+function SupportChatPage() {
+  const [messages, setMessages] = useState(openingMessages);
+  const [messageText, setMessageText] = useState('');
+  const [chatStatus, setChatStatus] = useState({ type: 'idle', message: '' });
+  const threadEndRef = useRef(null);
+  const isSending = chatStatus.type === 'loading';
+
+  useEffect(() => {
+    threadEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
+  }, [messages, isSending]);
+
+  async function sendSupportMessage(event) {
+    event?.preventDefault();
+
+    if (isSending) {
+      return;
+    }
+
+    const nextText = messageText.trim();
+
+    if (!nextText) {
+      setChatStatus({ type: 'error', message: 'Başlamak için birkaç kelime yazman yeterli.' });
+      return;
+    }
+
+    const userMessage = { role: 'user', text: nextText };
+    const nextMessages = [...messages, userMessage];
+    setMessages(nextMessages);
+    setMessageText('');
+    setChatStatus({ type: 'loading', message: 'Yanıt hazırlanıyor...' });
+
+    try {
+      const response = await fetch('http://127.0.0.1:4000/chat', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ message: nextText }),
+      });
+      const result = await response.json();
+
+      if (!response.ok) {
+        setChatStatus({
+          type: 'error',
+          message: result.detail || 'Yanıt alınamadı. Lütfen tekrar dene.',
+        });
+        return;
+      }
+
+      setMessages([
+        ...nextMessages,
+        {
+          role: 'assistant',
+          tone: 'supportive',
+          text: result.reply,
+        },
+      ]);
+      setChatStatus({ type: 'idle', message: '' });
+    } catch (error) {
+      setChatStatus({
+        type: 'error',
+        message: 'Gemini sunucusuna bağlanılamadı. FastAPI sunucusunun 4000 portunda çalıştığından emin ol.',
+      });
+    }
+  }
+
+  function usePromptChip(text) {
+    if (isSending) {
+      return;
+    }
+
+    setMessageText(text);
+    setChatStatus({ type: 'idle', message: '' });
+  }
+
+  return (
+    <>
+      <PageHero
+        eyebrow="Empatik Sohbet"
+        title="Destek Sohbeti"
+        text="Yargılamadan dinleyen, duygunu anlamaya çalışan ve gerektiğinde doğru desteğe yönlendiren güvenli bir sohbet alanı."
+      />
+
+      <section className="content-section">
+        <div className="chat-layout">
+          <aside className="chat-side-panel">
+            <h2>Bu alan nasıl çalışır?</h2>
+            <p>
+              Amaç hızlı tavsiye vermek değil; önce ne yaşadığını anlamak, duygunu yansıtmak ve sana uygun bir sonraki
+              soruyu sormak.
+            </p>
+            <ul className="bullet-list">
+              <li>Tanı koymaz, terapi yerine geçmez.</li>
+              <li>Kriz ifadesi görürse acil desteğe yönlendirir.</li>
+              <li>Konuşmayı küçük ve güvenli adımlara böler.</li>
+            </ul>
+          </aside>
+
+          <div className="chat-panel">
+            <div className="chat-thread" aria-live="polite">
+              {messages.map((message, index) => (
+                <ChatBubble key={`${message.role}-${index}`} message={message} />
+              ))}
+              {isSending && (
+                <div className="chat-bubble assistant">
+                  <span className="typing-dot" />
+                  <span className="typing-dot" />
+                  <span className="typing-dot" />
+                </div>
+              )}
+              <div ref={threadEndRef} />
+            </div>
+
+            <div className="prompt-chip-row">
+              {promptChips.map((prompt) => (
+                <button type="button" key={prompt} onClick={() => usePromptChip(prompt)} disabled={isSending}>
+                  {prompt}
+                </button>
+              ))}
+            </div>
+
+            <form className="chat-form" onSubmit={sendSupportMessage}>
+              <label className="sr-only" htmlFor="support-message">
+                Mesajın
+              </label>
+              <textarea
+                id="support-message"
+                value={messageText}
+                onChange={(event) => setMessageText(event.target.value)}
+                placeholder="Bugün ne oldu, nasıl hissediyorsun?"
+                rows="3"
+              />
+              <button type="submit" className="primary-btn" disabled={isSending}>
+                {isSending ? 'Dinliyorum' : 'Gönder'}
+              </button>
+            </form>
+            {chatStatus.message && chatStatus.type !== 'loading' && (
+              <p className={`form-status ${chatStatus.type}`}>{chatStatus.message}</p>
+            )}
+          </div>
+        </div>
+      </section>
+    </>
+  );
+}
+
+function ChatBubble({ message }) {
+  return (
+    <article className={`chat-bubble ${message.role} ${message.tone === 'crisis' ? 'crisis' : ''}`}>
+      <p>{message.text}</p>
+      {message.suggestions?.length > 0 && (
+        <div className="chat-suggestions">
+          {message.suggestions.map((suggestion) => (
+            <span key={suggestion}>{suggestion}</span>
+          ))}
+        </div>
+      )}
+    </article>
+  );
+}
+
 function ContactPage() {
+  const [formData, setFormData] = useState({ name: '', email: '', message: '' });
+  const [formErrors, setFormErrors] = useState({});
+  const [formStatus, setFormStatus] = useState({ type: 'idle', message: '' });
+  const isSubmitting = formStatus.type === 'loading';
+
+  function updateField(event) {
+    const { name, value } = event.target;
+    setFormData((current) => ({ ...current, [name]: value }));
+    setFormErrors((current) => ({ ...current, [name]: undefined }));
+  }
+
+  async function submitContactForm(event) {
+    event.preventDefault();
+    setFormStatus({ type: 'loading', message: 'Mesajın gönderiliyor...' });
+    setFormErrors({});
+
+    try {
+      const response = await fetch('/api/contact-messages', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(formData),
+      });
+      const result = await response.json();
+
+      if (!response.ok) {
+        setFormErrors(result.errors || {});
+        setFormStatus({
+          type: 'error',
+          message: result.message || 'Mesaj gönderilemedi. Lütfen tekrar dene.',
+        });
+        return;
+      }
+
+      setFormData({ name: '', email: '', message: '' });
+      setFormStatus({ type: 'success', message: result.message });
+    } catch (error) {
+      setFormStatus({
+        type: 'error',
+        message: 'API bağlantısı kurulamadı. Backend sunucusunun çalıştığından emin ol.',
+      });
+    }
+  }
+
   return (
     <>
       <PageHero
@@ -339,22 +740,48 @@ function ContactPage() {
             </div>
           </div>
 
-          <form className="contact-form">
+          <form className="contact-form" onSubmit={submitContactForm}>
             <label>
               Ad Soyad
-              <input type="text" placeholder="Adını yaz" />
+              <input
+                type="text"
+                name="name"
+                value={formData.name}
+                onChange={updateField}
+                placeholder="Adını yaz"
+                autoComplete="name"
+              />
+              {formErrors.name && <span className="field-error">{formErrors.name}</span>}
             </label>
             <label>
               E-posta
-              <input type="email" placeholder="ornek@mail.com" />
+              <input
+                type="email"
+                name="email"
+                value={formData.email}
+                onChange={updateField}
+                placeholder="ornek@mail.com"
+                autoComplete="email"
+              />
+              {formErrors.email && <span className="field-error">{formErrors.email}</span>}
             </label>
             <label>
               Mesaj
-              <textarea rows="5" placeholder="Mesajını yaz" />
+              <textarea
+                rows="5"
+                name="message"
+                value={formData.message}
+                onChange={updateField}
+                placeholder="Mesajını yaz"
+              />
+              {formErrors.message && <span className="field-error">{formErrors.message}</span>}
             </label>
-            <button type="button" className="primary-btn">
-              Gönder
+            <button type="submit" className="primary-btn" disabled={isSubmitting}>
+              {isSubmitting ? 'Gönderiliyor' : 'Gönder'}
             </button>
+            {formStatus.message && formStatus.type !== 'loading' && (
+              <p className={`form-status ${formStatus.type}`}>{formStatus.message}</p>
+            )}
           </form>
         </div>
       </section>
